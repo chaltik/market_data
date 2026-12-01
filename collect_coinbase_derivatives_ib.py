@@ -79,6 +79,7 @@ def next_expected_start_ms(start_ms: int, sessions: list[Session]) -> int | None
 
 def verify_intervals(starts: list[int], sessions: list[Session]) -> list[dict[str, int]]:
     """Return explicit missing/invalid transitions; never manufacture a bar."""
+    starts = [start for start in starts if session_for(start, sessions) is not None]
     problems: list[dict[str, int]] = []
     for previous, current in zip(starts, starts[1:]):
         expected = next_expected_start_ms(previous, sessions)
@@ -90,10 +91,12 @@ def verify_intervals(starts: list[int], sessions: list[Session]) -> list[dict[st
 
 def trailing_contiguous_count(starts: list[int], sessions: list[Session]) -> int:
     """Number of current-end intervals usable without crossing a data gap."""
-    if not starts:
+    if not starts or session_for(starts[-1], sessions) is None:
         return 0
     count = 1
     for previous, current in zip(reversed(starts[:-1]), reversed(starts[1:])):
+        if session_for(previous, sessions) is None:
+            break
         if next_expected_start_ms(previous, sessions) != current:
             break
         count += 1
@@ -223,6 +226,7 @@ class Collector:
             trailing_usable = trailing_contiguous_count(starts, self.sessions)
             coverage[name] = {"bars_returned": len(rows), "persisted_bars": len(all_rows), "usable_bars": usable,
                               "trailing_contiguous_bars": trailing_usable,
+                              "bars_outside_session_calendar": sum(session_for(start, self.sessions) is None for start in starts),
                               "first_interval_start_ms": starts[0] if starts else None,
                               "last_interval_start_ms": starts[-1] if starts else None,
                               "interval_problems": verify_intervals(starts, self.sessions)}
@@ -295,7 +299,12 @@ class Collector:
             # A small delay after the boundary lets IB make the preceding
             # historical candle final. This is 5 requests per 5 minutes.
             if now_ms % BAR_MS >= 5_000 and bucket != last_reconcile_bucket:
-                self.reconcile_latest_closed_bars(ib, qualified)
+                try:
+                    self.reconcile_latest_closed_bars(ib, qualified)
+                except Exception as error:
+                    with self.lock:
+                        self.status['last_bar_reconciliation_error'] = repr(error)
+                    self.save_status()
                 last_reconcile_bucket = bucket
             if errors:
                 with self.lock:
@@ -318,15 +327,27 @@ class Collector:
                 if len(contracts) != 1:
                     raise RuntimeError(f"{name}: IBKR did not uniquely qualify conId {spec['con_id']}")
                 qualified[name] = contracts[0]
-            self.save_sessions(ib, qualified["BTC"])
+            # Live quotes must continue even when historical coverage or the
+            # session calendar cannot be refreshed.
+            subscriptions = self.subscribe_quotes(ib, qualified)
+            try:
+                self.save_sessions(ib, qualified["BTC"])
+            except Exception as error:
+                with self.lock:
+                    self.status['last_session_calendar_error'] = repr(error)
+                self.save_status()
             has_history = any(any((self.output / "closed_bars" / name).glob("*.jsonl"))
                               for name in CONTRACTS)
             duration = self.reconcile_duration if has_history else self.bootstrap_duration
             source = "ibkr_reconciled_bid_ask" if has_history else "ibkr_historical_bid_ask"
-            self.bootstrap(ib, qualified, source, duration)
+            try:
+                self.bootstrap(ib, qualified, source, duration)
+            except Exception as error:
+                with self.lock:
+                    self.status['last_bootstrap_error'] = repr(error)
+                self.save_status()
             self.status.update({"state": "live", "connected_at_ms": int(time.time() * 1000), "last_errors": errors})
             self.save_status()
-            subscriptions = self.subscribe_quotes(ib, qualified)
             self.maintain_live(ib, qualified, errors)
             for contract, _ in subscriptions:
                 ib.cancelMktData(contract)
