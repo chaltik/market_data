@@ -1,0 +1,7 @@
+edgartools==6.7.0
+requests>=2.32,<3
+lxml==6.2.1
+python-dateutil==4.0.0
+pandas==2.3.3
+exchange-calendars==4.11
+psycopg2-binary>=2.9,<3

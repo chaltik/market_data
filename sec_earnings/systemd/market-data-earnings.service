@@ -1,0 +1,12 @@
+[Unit]
+Description=Refresh monthly SEC earnings evidence and FF49 inputs
+After=network-online.target
+
+[Service]
+Type=oneshot
+UMask=0077
+TimeoutStartSec=45min
+EnvironmentFile=%h/.config/market-data/earnings.env
+Environment=OPENBLAS_NUM_THREADS=1
+ExecStart=/bin/bash ${COLLECTOR}/sec_earnings/systemd/refresh.sh
+ExecStopPost=-/bin/bash -c 'if [[ "$$SERVICE_RESULT" != success ]]; then /usr/bin/notify-send --urgency=critical "Monthly earnings refresh failed" "Check journalctl --user -u market-data-earnings.service before the next open"; fi'

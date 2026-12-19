@@ -1,0 +1,10 @@
+[Unit]
+Description=Check completed NYSE month and retry pending SEC and FF49 updates
+
+[Timer]
+OnCalendar=*-*-* 00,04,05,12,20:15:00 America/Los_Angeles
+Persistent=true
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target
